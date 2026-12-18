@@ -12,7 +12,7 @@
 
 ### Relationship to Bazzite-SDX
 
-- **Bazzite-SDX** is the base image: `ghcr.io/nexgen-3d-printing/bazzite-sdx`
+- **Bazzite-SDX** is the base image: `ghcr.io/nexgen-3d/bazzite-sdx`
 - **SDX Control Centre** is a supporting package: `sdx-control-centre` RPM
 - The RPM is built, tested, and included in Bazzite-SDX image releases
 
@@ -56,8 +56,8 @@ echo '%_topdir /home/NexGen3D/rpmbuild' > ~/.rpmmacros
 
 # Clone source to SOURCES
 cd /home/NexGen3D
-git clone https://github.com/NexGen-3D-Printing/sdx-control-centre.git
-cd sdx-control-centre
+git clone https://github.com/NexGen-3D/SDX-Control-Centre.git
+cd SDX-Control-Centre
 cp -r SDX-Control-Centre /home/NexGen3D/rpmbuild/SOURCES/
 
 # Create tarball and build
@@ -86,7 +86,7 @@ The built RPM will be at `~/rpmbuild/RPMS/noarch/sdx-control-centre-*.rpm`
 ### Bazzite-SDX Integration
 
 - Built on the [linux-surface](https://github.com/linux-surface/linux-surface) kernel stack
-- Integrated into [Bazzite-SDX](https://github.com/NexGen-3D-Printing/bazzite-sdx) image builds
+- Integrated into [Bazzite-SDX](https://github.com/NexGen-3D/Bazzite-SDX) image builds
 
 ## License
 
@@ -125,13 +125,13 @@ If you find SDX Control Centre useful, you can support the ongoing development:
 
 | Platform | Link |
 |----------|------|
-| GitHub | [github.com/NexGen-3D-Printing](https://github.com/NexGen-3D-Printing) |
+| GitHub | [github.com/NexGen-3D](https://github.com/NexGen-3D) |
 | YouTube | [youtube.com/@NexGen-3D](https://www.youtube.com/@NexGen-3D) |
 | Reddit | [reddit.com/user/NexGen-3D/](https://www.reddit.com/user/NexGen-3D/) |
 
 ---
 
-**Built with ❤️ by NexGen-3D-Printing**
+**Built with ❤️ by NexGen-3D**
 
 *Making Linux work better for everyone, one device at a time.*
 

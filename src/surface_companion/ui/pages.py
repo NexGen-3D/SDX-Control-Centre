@@ -1815,7 +1815,7 @@ class LinksPage(Page):
         bazzite.add(label("A Bazzite variant specifically tailored for Surface device development and testing. "
                          "Includes the latest Surface kernel and drivers, pre-configured for developers and enthusiasts.", "muted"))
         bazzite.add(button("View on GitHub", "primary", lambda: self.win.run_job("Open", "open_url", 
-                   {"url": "https://github.com/NexGen-3D-Printing/bazzite-sdx"})))
+                   {"url": "https://github.com/NexGen-3D/Bazzite-SDX"})))
         self.body.addWidget(bazzite)
 
         # Dexnor Keyboard Linux
@@ -1824,7 +1824,7 @@ class LinksPage(Page):
         dexnor.add(label("A targeted fix for Surface Pro keyboard issues on Linux. Provides stable keyboard "
                         "functionality including keys that often don't work out of the box.", "muted"))
         dexnor.add(button("View on GitHub", "primary", lambda: self.win.run_job("Open", "open_url",
-                   {"url": "https://github.com/NexGen-3D-Printing/Dexnor-Keyboard-Linux"})))
+                   {"url": "https://github.com/NexGen-3D/Dexnor-Keyboard-Linux"})))
         self.body.addWidget(dexnor)
 
         # SDX Control Centre (this project)
@@ -1833,7 +1833,7 @@ class LinksPage(Page):
         sdx.add(label("The application you're using right now. A comprehensive tool for managing Surface devices "
                      "on Bazzite-DX, providing one-click access to system controls and diagnostics.", "muted"))
         sdx.add(button("View on GitHub", "primary", lambda: self.win.run_job("Open", "open_url", 
-                   {"url": "https://github.com/NexGen-3D-Printing/sdx-control-centre"})))
+                   {"url": "https://github.com/NexGen-3D/SDX-Control-Centre"})))
         self.body.addWidget(sdx)
 
         # Links to documentation and resources
