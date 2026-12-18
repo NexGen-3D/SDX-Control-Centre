@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4
+
+- Updated GitHub links and references after the account rename from `NexGen-3D-Printing` to
+  `NexGen-3D` (project page links, GHCR image reference in README, clone instructions).
+- Added preview screenshots under `docs/preview/`.
+- Removed unused `LOGO_URL` constant, which pointed at a non-existent asset.
+
 ## 1.0.3
 
 - New **Power Profiles** page (sidebar, under System test): four named profiles (Battery Saver,

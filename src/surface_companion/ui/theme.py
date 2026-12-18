@@ -11,9 +11,6 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QApplication
 
-# SDX Control Centre logo URL from GitHub profile
-LOGO_URL = "https://github.com/NexGen-3D-Printing/sdx-control-centre/raw/main/docs/assets/logo.png"
-
 LIGHT = dict(bg="#f3f4f6", surface="#ffffff", border="#dcdfe4", text="#1b1d21", muted="#5d6470",
              accent="#7b1fa2", accent_text="#ffffff", sidebar="#e9ebef", hover="#e1e5eb",
              good="#16794a", warn="#a15c00", bad="#b3261e", track="#cfd4db")
