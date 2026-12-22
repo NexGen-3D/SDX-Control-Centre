@@ -96,8 +96,13 @@ def _link(p):
     p.drawLine(QPointF(7, 10), QPointF(17, 10))
 
 
+def _close(p):
+    p.drawLine(QPointF(7, 7), QPointF(17, 17))
+    p.drawLine(QPointF(17, 7), QPointF(7, 17))
+
+
 DRAW = {"test": _test, "home": _home, "display": _sun, "performance": _gauge, "sleep": _moon, "pen": _pen,
-        "camera": _camera, "book": _book, "fixes": _wrench, "battery": _battery, "link": _link}
+        "camera": _camera, "book": _book, "fixes": _wrench, "battery": _battery, "link": _link, "close": _close}
 
 
 def icon(name: str, color: str, size: int = 20) -> QIcon:

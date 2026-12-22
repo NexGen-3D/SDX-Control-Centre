@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QApplication
 
-from . import theme
+from . import prefs, theme
 from .backend import Backend
 from .main import MainWindow
 
@@ -27,10 +26,10 @@ def main(argv=None) -> int:
     if hasattr(app.styleHints(), "colorSchemeChanged"):
         app.styleHints().colorSchemeChanged.connect(lambda _: (theme.apply(app), win.restyle()))
     app.setQuitOnLastWindowClosed(win.tray is None)
-    if not (a.hidden and win.tray):
+    start_hidden = a.hidden or bool(prefs.get("start_minimized", True))
+    if not (start_hidden and win.tray):
         win.showMaximized()
-    if not (os.environ.get("SDX_SKIP_WELCOME") or os.environ.get("SC_SKIP_WELCOME")):
-        QTimer.singleShot(600, win.maybe_first_run)
+        QTimer.singleShot(600, win.maybe_first_run)     # the welcome wizard waits for the first real show
     return app.exec()
 
 

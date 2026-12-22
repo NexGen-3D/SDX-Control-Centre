@@ -84,6 +84,8 @@ def stylesheet(c: dict) -> str:
                    background: {c['surface']}; color: {c['text']}; }}
     QPushButton:hover {{ background: {c['hover']}; }}
     QPushButton:disabled {{ color: {c['muted']}; }}
+    QPushButton#closebtn {{ background: transparent; border: none; border-radius: 8px; padding: 0; }}
+    QPushButton#closebtn:hover {{ background: {c['hover']}; }}
     QPushButton#primary {{ background: {c['accent']}; color: {c['accent_text']}; border: 1px solid {c['accent']}; }}
     QPushButton#primary:hover {{ background: {c['accent']}; opacity: 0.9; }}
     QPushButton#primary:disabled {{ background: {c['track']}; border-color: {c['track']}; color: {c['muted']}; }}

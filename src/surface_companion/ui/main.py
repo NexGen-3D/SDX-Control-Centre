@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import os
 from collections import defaultdict, deque
 
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QAction
-from PyQt6.QtWidgets import (QMenu as _QMenu, QButtonGroup, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton,
+from PyQt6.QtWidgets import (QMenu as _QMenu, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton,
                              QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from . import icons, prefs, theme
@@ -111,6 +112,12 @@ class MainWindow(QMainWindow):
         self.status.setWordWrap(True)
         sl.addWidget(self.status)
         
+        self.min_box = QCheckBox("Start minimized to tray")
+        self.min_box.setChecked(bool(prefs.get("start_minimized", True)))
+        self.min_box.setToolTip("Open SDX Control Centre hidden in the system tray at startup")
+        self.min_box.toggled.connect(lambda on: prefs.put("start_minimized", on))
+        sl.addWidget(self.min_box)
+        
         # Donations and links section
         sl.addWidget(separator())
         sl.addWidget(label("Support", "h2"))
@@ -128,6 +135,17 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout()
         right.setSpacing(0)
         outer.addLayout(right, 1)
+        topbar = QHBoxLayout()                      # frameless window: our own close button, top right
+        topbar.setContentsMargins(0, 6, 10, 0)
+        topbar.addStretch(1)
+        self.close_btn = QPushButton()
+        self.close_btn.setObjectName("closebtn")
+        self.close_btn.setFixedSize(32, 32)
+        self.close_btn.setIcon(icons.icon("close", theme.colors()["muted"], 16))
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.clicked.connect(self.close)  # closeEvent hides to the tray when one is available
+        topbar.addWidget(self.close_btn)
+        right.addLayout(topbar)
         right.addWidget(self.stack, 1)
         self.toast_label = QLabel("")
         self.toast_label.setObjectName("banner")
@@ -150,12 +168,15 @@ class MainWindow(QMainWindow):
         # Get fastfetch system info
         self.fastfetch_info = self.get_system_info()
         self._tray()
+        self.min_box.setVisible(self.tray is not None)      # pointless without a tray to minimise to
+        self.close_btn.setToolTip("Close — keeps running in the system tray" if self.tray else "Close")
 
     # -- theming
     def restyle(self):
         c = theme.colors()
         for key, b in self.nav.items():
             b.setIcon(icons.icon(self.icon_names[key], c["text"]))
+        self.close_btn.setIcon(icons.icon("close", c["muted"], 16))
         self._nav_icons()
 
     def _nav_icons(self, *_):
@@ -172,10 +193,16 @@ class MainWindow(QMainWindow):
         self.tray.setToolTip("SDX Control Centre")
         self.tray_menu = QMenu()
         self.tray.setContextMenu(self.tray_menu)
-        self.tray.activated.connect(lambda r: (self.showMaximized(), self.activateWindow(), self.raise_())
-                                    if r == QSystemTrayIcon.ActivationReason.Trigger else None)
+        self.tray.activated.connect(self._tray_activated)
         self._tray_profiles = ()
         self.tray.show()
+
+    def _tray_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.showMaximized()
+            self.activateWindow()
+            self.raise_()
+            self.maybe_first_run()          # first-run setup, in case the app started hidden
 
     def _update_tray(self):
         if not self.tray or not self.state:
@@ -244,6 +271,8 @@ class MainWindow(QMainWindow):
 
     # -- first run, setup and tour
     def maybe_first_run(self):
+        if os.environ.get("SDX_SKIP_WELCOME") or os.environ.get("SC_SKIP_WELCOME"):
+            return
         if not prefs.get("firstrun_done", False):
             self.run_welcome()
 
