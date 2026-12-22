@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.0.5
+
+- **surface-powerd install fixes** (upstream feedback, larsschellhas/linux-surface-power#9):
+  - The systemd unit rewrite now also repoints `ExecStopPost=/usr/bin/surface-power-reset` into the
+    venv; previously only `surface-powerd` was rewritten, so firmware values were not restored after a crash.
+  - Control mode now passes `--control` to the daemon, so it actually writes power limits on untested
+    devices instead of silently staying in dry-run.
+  - Full-control install and switching to control mode now require a developer-set PIN on every device
+    except the Surface Book 3 (the only device upstream has validated control on). Dry-run (log-only)
+    installs never need a PIN. The PIN is stored only as a salted hash, never in plaintext.
+  - Both service units are installed so the dry-run ↔ control toggle works after install.
+- **Power Profiles page**: Apply buttons now highlight when there are pending changes and grey out while
+  a job runs, so it is clear when something is being applied. Added a status banner at the top of the
+  surface-powerd card (install state, daemon mode, version) plus a live active-CPU-core readout.
+- **Window controls**: added a close button in the top-right corner of the frameless window (hides to the
+  tray when one is available, otherwise quits). New "Start minimized to tray" option in the sidebar decides
+  whether the app opens hidden at login and on manual start; the autostart entry no longer forces
+  `--hidden`, so this setting is the single switch. The first-run setup wizard now waits until the window
+  is actually shown instead of popping up over a window that started hidden.
+
 ## 1.0.4
 
 - Updated GitHub links and references after the account rename from `NexGen-3D-Printing` to
