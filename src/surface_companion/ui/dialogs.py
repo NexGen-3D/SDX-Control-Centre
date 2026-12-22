@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QScrollArea,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+                             QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget)
 
+from .. import pin
 from . import icons, theme
 from .widgets import enable_overlay_scrollbar, LogView, button, label
 
@@ -145,3 +146,54 @@ class RiskDialog(QDialog):
 
 def confirm_risk(parent, headline, intro, risks, details="", action_text="Install anyway") -> bool:
     return RiskDialog(parent, headline, intro, risks, details, action_text).exec() == QDialog.DialogCode.Accepted
+
+
+class PinDialog(QDialog):
+    """Asks for the developer control PIN.
+
+    Verifies locally (pin.verify_pin) for instant feedback; the daemon re-verifies authoritatively when
+    the action runs. The plaintext PIN is never stored or logged — only compared against a salted hash.
+    """
+
+    def __init__(self, parent, title="Control PIN required", text=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.setMinimumWidth(460)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        lay.addWidget(label(title, "h2"))
+        lay.addWidget(label(text or ("Full power control writes power limits and fan speeds directly to hardware. "
+                                     "Upstream has only validated control mode on the Surface Book 3; on this "
+                                     "device it requires the developer PIN. Dry-run (log-only) needs no PIN.")))
+        self.edit = QLineEdit()
+        self.edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.edit.setPlaceholderText("PIN")
+        self.edit.returnPressed.connect(self._try)
+        lay.addWidget(self.edit)
+        self.error = QLabel("")
+        self.error.setStyleSheet(f"color: {theme.colors()['bad']};")
+        self.error.setWordWrap(True)
+        self.error.setVisible(False)
+        lay.addWidget(self.error)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(button("Cancel", on_click=self.reject))
+        row.addWidget(button("Unlock", "primary", self._try))
+        lay.addLayout(row)
+        self.edit.setFocus()
+
+    def _try(self):
+        if pin.verify_pin(self.edit.text()):
+            self.accept()
+        else:
+            self.error.setText("Incorrect PIN — try again.")
+            self.error.setVisible(True)
+            self.edit.selectAll()
+            self.edit.setFocus()
+
+
+def prompt_pin(parent, title="Control PIN required", text=None) -> str | None:
+    """Returns the entered PIN, or None if cancelled. Verifies before returning."""
+    dlg = PinDialog(parent, title, text)
+    return dlg.edit.text() if dlg.exec() == QDialog.DialogCode.Accepted else None

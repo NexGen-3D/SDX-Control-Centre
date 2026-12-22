@@ -12,7 +12,7 @@ from .. import fixes as fixes_mod
 from ..fixes.base import Ctx
 from ..device import Device
 from ..pkg import community, distro as dist
-from .dialogs import confirm, confirm_risk, notify
+from .dialogs import confirm, confirm_risk, notify, prompt_pin
 from . import prefs
 from .. import handson as hands
 from .widgets import (Banner, Card, ChoiceGroup, Pill, Row, SliderRow, Sparkline, Toggle, button, label, separator,
@@ -845,8 +845,9 @@ class _ProfileCard(Card):
         self.add(self.core_holder)
         self._core_boxes = {}
 
-        apply_btn = button("Apply now", on_click=lambda k=key: page.apply_profile(k))
-        row = QHBoxLayout(); row.addWidget(apply_btn); row.addStretch(1)
+        self.apply_btn = button("Apply now", "primary", on_click=lambda k=key: page._apply_card(k))
+        self.apply_btn.setEnabled(False)   # grey until this profile has pending changes to apply
+        row = QHBoxLayout(); row.addWidget(self.apply_btn); row.addStretch(1)
         self.add_layout(row)
 
     def _cores_chosen(self, val):
@@ -930,6 +931,8 @@ class PowerProfilesPage(Page):
         self.state = None
         self._loading = False
         self._pending = {}
+        self._dirty = set()      # profile keys with edits not yet applied to hardware
+        self._busy = set()       # profile keys (or "active") with an apply job in flight
         self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.setInterval(500)
         self._timer.timeout.connect(self._flush)
 
@@ -945,7 +948,9 @@ class PowerProfilesPage(Page):
         card.add(Row("On battery", "", self.batt))
         card.add(Row("Plugged in", "", self.ac))
         row = QHBoxLayout()
-        row.addWidget(button("Apply active profile now", on_click=self._apply_active))
+        self.apply_active_btn = button("Apply active profile now", "primary", on_click=self._apply_active)
+        self.apply_active_btn.setEnabled(False)
+        row.addWidget(self.apply_active_btn)
         row.addStretch(1)
         card.add_layout(row)
         self.body.addWidget(card)
@@ -959,11 +964,16 @@ class PowerProfilesPage(Page):
         # Experimental power control: install / uninstall / mode toggle / logs for surface-powerd.
         sp = Card("Experimental power control (surface-powerd)",
                   "Install or remove the linux-surface-power daemon (experimental SMF power control).")
-        self.sp_status = label("", "muted")
-        sp.add(self.sp_status)
+        # Status section at the top: install correctness + daemon state, then live core info.
+        self.sp_banner = Banner("", tone="muted")
+        sp.add(self.sp_banner)
+        self.sp_cores = label("", "muted")
+        sp.add(self.sp_cores)
         self.sp_mode = Toggle()
         self.sp_mode.toggled.connect(self._sp_mode_toggled)
-        sp.add(Row("Full control", "Off = log only (dry-run, next to thermald). On = takes over power control.",
+        sp.add(Row("Full control",
+                   "Off = log only (dry-run, next to thermald). On = takes over power control and writes limits "
+                   "directly; needs the developer PIN on devices other than Surface Book 3.",
                    self.sp_mode))
         self.sp_debug = QCheckBox("Collect debug logs (verbose journal for bug reports)")
         sp.add(self.sp_debug)
@@ -985,44 +995,86 @@ class PowerProfilesPage(Page):
     def _sp_got(self, st):
         self._sp_state = st
         mode = st.get("mode")
-        ver = st.get("version") or "?"
         self.sp_mode.set_silently(mode == "control")
-        if st.get("installed"):
-            self.sp_status.setText(f"Installed ({mode or 'not running'}) - {ver}"
-                                   + (" - debug logging on" if st.get("debug") else ""))
+        self._update_sp_status()
+
+    def _update_sp_status(self):
+        """Status section at the top of the power-control card: install correctness, daemon state, active cores."""
+        st = getattr(self, "_sp_state", {}) or {}
+        topo = (self.state or {}).get("topology", {}) or {}
+        online, p, e = topo.get("online") or [], topo.get("p") or [], topo.get("e") or []
+        if online:
+            self.sp_cores.setText(f"Active CPU cores: {len(online)} online "
+                                  f"({len(p)} P-core threads · {len(e)} E-cores)")
         else:
-            self.sp_status.setText("Not installed.")
+            self.sp_cores.setText("")
+        ver = st.get("version") or "?"
+        dbg = " · debug logging on" if st.get("debug") else ""
+        if not st.get("installed"):
+            self.sp_banner.set_text("surface-powerd is not installed.")
+            self.sp_banner.tone = "muted"
+        elif st.get("mode") == "control":
+            self.sp_banner.set_text(f"Installed — running in FULL CONTROL mode (v{ver}){dbg}. "
+                                    "Writes power limits and fan speeds directly to hardware.")
+            self.sp_banner.tone = "warn"
+        elif st.get("mode") == "dry-run":
+            self.sp_banner.set_text(f"Installed — running in dry-run (log only) mode (v{ver}){dbg}. "
+                                    "Nothing is written; safe alongside thermald.")
+            self.sp_banner.tone = "good"
+        else:
+            self.sp_banner.set_text(f"Installed but not running (v{ver}){dbg}.")
+            self.sp_banner.tone = "warn"
+        self.sp_banner.restyle()
 
     def _sp_mode_toggled(self, on):
-        mode = "control" if on else "dryrun"
         st = getattr(self, "_sp_state", {}) or {}
         if not st.get("installed"):
             return                      # not installed: the toggle only sets the install mode
+        mode = "control" if on else "dryrun"
+        pin_entered = None
         if on:
             ok = confirm_risk(self, "Full control mode",
                               "Full control makes surface-powerd take over power control and conflict with "
                               "thermald. It writes power limits and fan control directly.",
-                              ["Experimental; may conflict with thermald."], "Switch to full control")
+                              ["Experimental; may conflict with thermald.",
+                               "Upstream has only validated control mode on the Surface Book 3."],
+                              "Switch to full control")
             if not ok:
                 self.sp_mode.set_silently(False)
                 return
-        self.win.run_job("Switching power mode", "set_surface_power_mode", {"mode": mode},
+            if st.get("pin_required", True):
+                pin_entered = prompt_pin(self)
+                if pin_entered is None:
+                    self.sp_mode.set_silently(False)
+                    return
+        self.win.run_job("Switching power mode", "set_surface_power_mode", {"mode": mode, "pin": pin_entered},
                          lambda ok, m: self._sp_refresh())
 
     def _sp_install(self):
         mode = "control" if self.sp_mode.isChecked() else "dryrun"
         debug = self.sp_debug.isChecked()
+        st = getattr(self, "_sp_state", {}) or {}
+        pin_entered = None
         if mode == "control":
             ok = confirm_risk(self, "Full control mode",
                               "Full control makes surface-powerd take over power control and conflict with "
                               "thermald. It writes power limits and fan control directly.",
-                              ["Experimental; may conflict with thermald."], "Install in control mode")
+                              ["Experimental; may conflict with thermald.",
+                               "Upstream has only validated control mode on the Surface Book 3."],
+                              "Install in control mode")
+            if not ok:
+                return
+            if st.get("pin_required", True):
+                pin_entered = prompt_pin(self)
+                if pin_entered is None:
+                    return
         else:
             ok = confirm(self, "Install linux-surface-power",
                          "Installs the dry-run (log only) daemon; safe, runs next to thermald.", "", "Install")
-        if ok:
-            self.win.run_job("Installing linux-surface-power", "install_surface_power",
-                             {"mode": mode, "debug": debug}, lambda ok, m: self._sp_refresh())
+            if not ok:
+                return
+        self.win.run_job("Installing linux-surface-power", "install_surface_power",
+                         {"mode": mode, "debug": debug, "pin": pin_entered}, lambda ok, m: self._sp_refresh())
 
     def _sp_uninstall(self):
         if confirm(self, "Uninstall linux-surface-power",
@@ -1062,17 +1114,23 @@ class PowerProfilesPage(Page):
             self.status.setText(f"Now on {src}; active profile: {profs.get(active, {}).get('label', active or '-')}.")
         finally:
             self._loading = False
+        self._refresh_apply_buttons()
+        self._update_sp_status()
 
     def queue(self, key, field, value):
         if self._loading:
             return
         self._pending.setdefault(key, {})[field] = value
+        self._dirty.add(key)
+        self._refresh_apply_buttons()
         self._timer.start()
 
     def commit(self, key, field, value):
         if self._loading:
             return
         self._pending.setdefault(key, {})[field] = value
+        self._dirty.add(key)
+        self._refresh_apply_buttons()
         self._flush()
 
     def _flush(self):
@@ -1081,6 +1139,32 @@ class PowerProfilesPage(Page):
             if changes:
                 self.act("update_power_profile", {"key": key, "changes": changes})
 
+    def _refresh_apply_buttons(self):
+        """Apply buttons stay grey until there is something to apply, and grey again while a job runs."""
+        active = (self.state or {}).get("active")
+        for key, card in self.cards.items():
+            card.apply_btn.setEnabled(key in self._dirty and key not in self._busy)
+        if hasattr(self, "apply_active_btn"):
+            self.apply_active_btn.setEnabled(active in self._dirty and "active" not in self._busy)
+
+    def _apply_card(self, key):
+        """Apply one profile card; grey its button while the job runs, then back to grey (applied)."""
+        self._busy.add(key)
+        self._refresh_apply_buttons()
+
+        def done(res):
+            self._busy.discard(key)
+            self._dirty.discard(key)
+            self._refresh_apply_buttons()
+            self.win.refresh()
+
+        def fail(msg):
+            self._busy.discard(key)
+            self._refresh_apply_buttons()
+            self.win.toast(msg)
+
+        self.b.call("apply_power_profile", {"key": key}, ok=done, err=fail)
+
     def _assign_changed(self):
         self.act("set_power_assignment", {"battery": self.batt.currentData(), "ac": self.ac.currentData()})
 
@@ -1088,12 +1172,27 @@ class PowerProfilesPage(Page):
         self.act("set_power_assignment", {"auto": bool(on)})
 
     def apply_profile(self, key):
-        self.act("apply_power_profile", {"key": key})
+        self._apply_card(key)
 
     def _apply_active(self):
         key = (self.state or {}).get("active")
-        if key:
-            self.act("apply_power_profile", {"key": key})
+        if not key:
+            return
+        self._busy.add("active")
+        self._refresh_apply_buttons()
+
+        def done(res):
+            self._busy.discard("active")
+            self._dirty.discard(key)
+            self._refresh_apply_buttons()
+            self.win.refresh()
+
+        def fail(msg):
+            self._busy.discard("active")
+            self._refresh_apply_buttons()
+            self.win.toast(msg)
+
+        self.b.call("apply_power_profile", {"key": key}, ok=done, err=fail)
 
     def update_state(self, st):
         pass

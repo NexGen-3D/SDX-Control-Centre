@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import automation, device, fixes, stress, sysfs, systemtest
+from . import automation, device, fixes, pin, stress, sysfs, systemtest
 from .fixes.base import Ctx
 from .hw import battery, book, camera, clocks, display, pen, perf, power_profiles, sleep, thermal
 from .pkg import community, distro as dist, nvidia, planner
@@ -188,6 +188,16 @@ SP_CONTROL_UNIT = "surface-powerd.service"
 SP_HOOK = "/usr/lib/systemd/system-sleep/surface-power"
 SP_MODLOAD = "/etc/modules-load.d/surface-power-cdev.conf"
 SP_DEBUG_FLAG = STATE_DIR / "surface-power-debug"
+# Upstream has only validated control mode on the Surface Book 3; every other device must enter the
+# developer PIN before full control is allowed. Dry-run (log-only) never needs the PIN.
+_SP_PIN_EXEMPT_MODELS = ("Surface Book 3",)
+
+
+def _sp_pin_required() -> bool:
+    try:
+        return not get_device().model_in(_SP_PIN_EXEMPT_MODELS)
+    except Exception:  # noqa: BLE001 - if detection fails, require the PIN (fail safe)
+        return True
 
 
 def _sp_run(argv, timeout=120):
@@ -213,11 +223,25 @@ def surface_power_status() -> dict:
             if line.startswith("Version:"):
                 version = line.split(":", 1)[1].strip()
     return {"installed": installed, "mode": mode, "running": mode is not None,
-            "version": version, "debug": SP_DEBUG_FLAG.exists(), "src": SP_SRC}
+            "version": version, "debug": SP_DEBUG_FLAG.exists(), "src": SP_SRC,
+            "pin_required": _sp_pin_required()}
+
+
+def _sp_unit_sed(unit: str) -> str:
+    """sed script that repoints a unit file's binaries into the venv and, for the control unit,
+    adds --control so the daemon actually writes limits (upstream ships ExecStart without it, which
+    silently stays dry-run on untested devices). Also fixes ExecStopPost=/usr/bin/surface-power-reset,
+    which the old single-path sed left pointing at a nonexistent path (firmware not restored after a crash)."""
+    s = (f"sed -e 's|/usr/bin/surface-powerd|{SP_VENV}/bin/surface-powerd|g' "
+         f"-e 's|/usr/bin/surface-power-reset|{SP_VENV}/bin/surface-power-reset|g' ")
+    if unit == SP_CONTROL_UNIT:
+        s += f"-e 's|^ExecStart=.*|ExecStart={SP_VENV}/bin/surface-powerd --control|' "
+    return s + f"{SP_SRC}/packaging/systemd/{unit} > /etc/systemd/system/{unit}"
 
 
 def _sp_install_steps(mode: str, debug: bool) -> list:
     unit = SP_DRYRUN_UNIT if mode == "dryrun" else SP_CONTROL_UNIT
+    other = SP_CONTROL_UNIT if mode == "dryrun" else SP_DRYRUN_UNIT
     steps = [
         planner.Step("Fetch linux-surface-power", "cmd", argv=["sh", "-c",
             f"if [ -d {SP_SRC}/.git ]; then git -C {SP_SRC} pull --ff-only; "
@@ -226,9 +250,10 @@ def _sp_install_steps(mode: str, debug: bool) -> list:
             f"rm -rf {SP_VENV} && python3 -m venv --system-site-packages {SP_VENV}"]),
         planner.Step("Install package", "cmd", argv=["sh", "-c",
             f"{SP_VENV}/bin/pip install --quiet --no-build-isolation --no-deps --no-cache-dir {SP_SRC}"]),
-        planner.Step(f"Install {unit}", "cmd", argv=["sh", "-c",
-            f"sed 's|/usr/bin/surface-powerd|{SP_VENV}/bin/surface-powerd|' "
-            f"{SP_SRC}/packaging/systemd/{unit} > /etc/systemd/system/{unit}"]),
+        # Install both unit files (repointed into the venv) so the dry-run <-> control toggle works;
+        # only the selected one is enabled below.
+        planner.Step("Install service units", "cmd", argv=["sh", "-c",
+            f"{_sp_unit_sed(SP_DRYRUN_UNIT)} && {_sp_unit_sed(SP_CONTROL_UNIT)}"]),
         planner.Step("Install sleep hook", "cmd", argv=["sh", "-c",
             f"install -m 0755 {SP_SRC}/packaging/system-sleep/surface-power {SP_HOOK}"]),
         planner.Step("Load SSAM cdev module", "cmd", argv=["sh", "-c",
@@ -239,7 +264,8 @@ def _sp_install_steps(mode: str, debug: bool) -> list:
             f"mkdir -p {STATE_DIR} && touch {SP_DEBUG_FLAG}"]))
     steps += [
         planner.Step("Reload systemd", "cmd", argv=["systemctl", "daemon-reload"]),
-        planner.Step(f"Enable + start {unit}", "cmd", argv=["sh", "-c", f"systemctl enable --now {unit}"]),
+        planner.Step(f"Enable + start {unit}", "cmd", argv=["sh", "-c",
+            f"systemctl disable --now {other} 2>/dev/null || true; systemctl enable --now {unit}"]),
     ]
     return steps
 
@@ -447,6 +473,8 @@ def build(settings: Settings) -> dict[str, Action]:
         mode = a.get("mode", "dryrun")
         if mode not in ("dryrun", "control"):
             raise ValueError("mode must be 'dryrun' or 'control'")
+        if mode == "control" and _sp_pin_required() and not pin.verify_pin(a.get("pin", "")):
+            raise PermissionError("Full control needs the developer PIN on this device. Dry-run does not.")
         plan = planner.Plan(steps=_sp_install_steps(mode, bool(a.get("debug"))))
         if not planner.run_plan(plan, log):
             raise RuntimeError("linux-surface-power install did not complete")
@@ -474,6 +502,8 @@ def build(settings: Settings) -> dict[str, Action]:
         st = surface_power_status()
         if not st["installed"]:
             raise RuntimeError("linux-surface-power is not installed")
+        if mode == "control" and _sp_pin_required() and not pin.verify_pin(a.get("pin", "")):
+            raise PermissionError("Full control needs the developer PIN on this device. Dry-run does not.")
         dry = SP_DRYRUN_UNIT if mode == "dryrun" else SP_CONTROL_UNIT
         other = SP_CONTROL_UNIT if mode == "dryrun" else SP_DRYRUN_UNIT
         steps = [
