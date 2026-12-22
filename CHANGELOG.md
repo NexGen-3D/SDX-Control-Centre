@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.6
+
+- **Fixed:** switching the surface-powerd mode ("Switching power mode") failed with
+  `set_surface_power_mode() missing 1 required positional argument: 'log'`. The action was registered
+  without `job=True`, so the background service invoked it as a plain single-argument action instead of
+  a streaming job that supplies a log sink. It is now registered as a job, matching the install /
+  uninstall / logs actions, so mode switching runs and streams its output correctly.
+
 ## 1.0.5
 
 - **surface-powerd install fixes** (upstream feedback, larsschellhas/linux-surface-power#9):

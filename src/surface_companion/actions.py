@@ -586,7 +586,7 @@ def build(settings: Settings) -> dict[str, Action]:
         "get_surface_power": Action(POLKIT_READ, lambda a: surface_power_status()),
         "install_surface_power": Action(POLKIT_ADMIN, install_surface_power, job=True),
         "uninstall_surface_power": Action(POLKIT_ADMIN, uninstall_surface_power, job=True),
-        "set_surface_power_mode": Action(POLKIT_ADMIN, set_surface_power_mode),
+        "set_surface_power_mode": Action(POLKIT_ADMIN, set_surface_power_mode, job=True),
         "surface_power_logs": Action(POLKIT_ADMIN, surface_power_logs, job=True),
         "check_updates": Action(POLKIT_READ, check_updates, job=True),
         "apply_updates": Action(POLKIT_ADMIN, do_updates, job=True),
