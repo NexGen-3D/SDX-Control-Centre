@@ -15,8 +15,8 @@ import subprocess
 from ..pkg import community, nvidia as nvidia_mod
 from .dialogs import JobDialog, confirm, confirm_risk, notify
 from .welcome import Tour, WelcomeWizard
-from .pages import (BookPage, CameraPage, DisplayPage, FixesPage, LinksPage, OverviewPage, PenPage, PerformancePage,
-                    PowerPage, PowerProfilesPage, TestPage)
+from .pages import (BookPage, CameraPage, ControlsPage, DisplayPage, FixesPage, LinksPage, OverviewPage, PenPage,
+                    PerformancePage, PowerPage, TestPage)
 from .widgets import button, label, separator
 
 POLL_MS = 2500
@@ -62,7 +62,7 @@ class MainWindow(QMainWindow):
                  ("performance", "performance", PerformancePage), ("sleep", "sleep", PowerPage),
                  ("book", "book", BookPage), ("pen", "pen", PenPage), ("camera", "camera", CameraPage),
                  ("fixes", "fixes", FixesPage), ("links", "link", LinksPage), ("test", "test", TestPage),
-                 ("power", "battery", PowerProfilesPage)]
+                 ("power", "battery", ControlsPage)]
         self.icon_names = {}
         for key, icon, cls in specs:
             page = cls(self)
@@ -211,26 +211,12 @@ class MainWindow(QMainWindow):
         bits = [f"{t['label']} {t['celsius']:.0f} °C" for t in th["temps"][:1]]
         bits += [f"{f['rpm']} RPM" for f in th["fans"][:1]]
         self.tray.setToolTip("SDX Control Centre" + ("\n" + " · ".join(bits) if bits else ""))
-        perf = self.state["performance"]
-        ids = tuple(c["id"] for c in perf.get("choices", [])) if perf.get("available") else ()
-        if ids != self._tray_profiles:
-            self._tray_profiles = ids
+        if not getattr(self, "_tray_actions_built", False):
+            self._tray_actions_built = True
             self.tray_menu.clear()
-            for c in ([{"id": "system", "label": "System"}] + perf["choices"]) if perf.get("available") else []:
-                a = QAction(c["label"], self.tray_menu)
-                a.setCheckable(True)
-                a.triggered.connect(lambda _=False, cid=c["id"]: self.backend.call(
-                    "set_profile", {"profile": cid}, ok=lambda _: self.refresh(), err=self.toast))
-                a.setData(c["id"])
-                self.tray_menu.addAction(a)
             self.tray_menu.addSeparator()
             self.tray_menu.addAction("Open SDX Control Centre", lambda: (self.showNormal(), self.activateWindow()))
             self.tray_menu.addAction("Quit", self.close_for_real)
-        ovs = self.state.get("overrides") or {}
-        for a in self.tray_menu.actions():
-            if a.data():
-                a.setChecked(not ovs.get("auto_profile") and
-                             a.data() == (perf.get("current") if ovs.get("profile") else "system"))
 
     def get_system_info(self) -> dict:
         """Get system information using fastfetch."""

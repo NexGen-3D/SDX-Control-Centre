@@ -16,7 +16,7 @@ from typing import Callable
 
 from . import automation, device, fixes, pin, stress, sysfs, systemtest
 from .fixes.base import Ctx
-from .hw import battery, book, camera, clocks, display, pen, perf, power_profiles, sleep, thermal
+from .hw import battery, book, camera, clocks, display, fan, pen, perf, power_profiles, sleep, thermal
 from .pkg import community, distro as dist, nvidia, planner
 
 POLKIT_READ = ""                                   # no authorisation needed
@@ -60,14 +60,13 @@ class Settings:
 
     def overrides(self) -> dict:
         """Which settings the app is currently controlling (everything else is left to the system)."""
-        o = {k: k in self.data for k in ("profile", "mem_sleep", "charge_limit", "dgpu_always_on")}
+        o = {k: k in self.data for k in ("mem_sleep", "charge_limit", "dgpu_always_on")}
         o["lid_wake"] = "orig_lid_wake" in self.data
-        o["auto_profile"] = "auto_profile" in self.data
         o["kbd_timeout"] = self.data.get("kbd_timeout")
         return o
 
     def tick_all(self) -> None:
-        for name in ("auto", "power", "kbd"):
+        for name in ("kbd",):
             c = getattr(self, name, None)
             if c:
                 try:
@@ -77,13 +76,7 @@ class Settings:
 
     def reapply(self) -> list[str]:
         errors = []
-        if getattr(self, "auto", None):
-            self.auto._last = None            # power source may have changed while asleep
-            self.auto.tick()
-        if getattr(self, "power", None):
-            self.power._last = None
-            self.power.tick()
-        steps = [("profile", perf.set_profile), ("mem_sleep", sleep.set_mem_sleep),
+        steps = [("mem_sleep", sleep.set_mem_sleep),
                  ("charge_limit", battery.set_charge_limit), ("dgpu_always_on", book.set_dgpu_power)]
         for key, fn in steps:
             if key in self.data:
@@ -178,97 +171,6 @@ def diagnostics(log: Log, out_dir: str | Path | None = None) -> str:
     return str(archive)
 
 
-# ------------------------------------------------------------------ linux-surface-power (experimental)
-
-SP_REPO = "https://github.com/larsschellhas/linux-surface-power.git"
-SP_SRC = "/opt/surface-power-src"
-SP_VENV = "/opt/surface-power"
-SP_DRYRUN_UNIT = "surface-powerd-dryrun.service"
-SP_CONTROL_UNIT = "surface-powerd.service"
-SP_HOOK = "/usr/lib/systemd/system-sleep/surface-power"
-SP_MODLOAD = "/etc/modules-load.d/surface-power-cdev.conf"
-SP_DEBUG_FLAG = STATE_DIR / "surface-power-debug"
-# Upstream has only validated control mode on the Surface Book 3; every other device must enter the
-# developer PIN before full control is allowed. Dry-run (log-only) never needs the PIN.
-_SP_PIN_EXEMPT_MODELS = ("Surface Book 3",)
-
-
-def _sp_pin_required() -> bool:
-    try:
-        return not get_device().model_in(_SP_PIN_EXEMPT_MODELS)
-    except Exception:  # noqa: BLE001 - if detection fails, require the PIN (fail safe)
-        return True
-
-
-def _sp_run(argv, timeout=120):
-    try:
-        r = sysfs.run(argv, timeout=timeout)
-        return r.returncode, (r.stdout or "") + (r.stderr or "")
-    except Exception as e:  # noqa: BLE001
-        return 1, str(e)
-
-
-def surface_power_status() -> dict:
-    rc_dry, _ = _sp_run(["systemctl", "is-active", SP_DRYRUN_UNIT])
-    rc_ctl, _ = _sp_run(["systemctl", "is-active", SP_CONTROL_UNIT])
-    installed = os.path.isdir(SP_VENV)
-    mode = "control" if rc_ctl == 0 else ("dry-run" if rc_dry == 0 else None)
-    version = ""
-    rc, out = _sp_run(["git", "-C", SP_SRC, "describe", "--always", "--dirty"])
-    if rc == 0:
-        version = out.strip()
-    if not version and installed:
-        rc, out = _sp_run([f"{SP_VENV}/bin/pip", "show", "linux-surface-power"])
-        for line in out.splitlines():
-            if line.startswith("Version:"):
-                version = line.split(":", 1)[1].strip()
-    return {"installed": installed, "mode": mode, "running": mode is not None,
-            "version": version, "debug": SP_DEBUG_FLAG.exists(), "src": SP_SRC,
-            "pin_required": _sp_pin_required()}
-
-
-def _sp_unit_sed(unit: str) -> str:
-    """sed script that repoints a unit file's binaries into the venv and, for the control unit,
-    adds --control so the daemon actually writes limits (upstream ships ExecStart without it, which
-    silently stays dry-run on untested devices). Also fixes ExecStopPost=/usr/bin/surface-power-reset,
-    which the old single-path sed left pointing at a nonexistent path (firmware not restored after a crash)."""
-    s = (f"sed -e 's|/usr/bin/surface-powerd|{SP_VENV}/bin/surface-powerd|g' "
-         f"-e 's|/usr/bin/surface-power-reset|{SP_VENV}/bin/surface-power-reset|g' ")
-    if unit == SP_CONTROL_UNIT:
-        s += f"-e 's|^ExecStart=.*|ExecStart={SP_VENV}/bin/surface-powerd --control|' "
-    return s + f"{SP_SRC}/packaging/systemd/{unit} > /etc/systemd/system/{unit}"
-
-
-def _sp_install_steps(mode: str, debug: bool) -> list:
-    unit = SP_DRYRUN_UNIT if mode == "dryrun" else SP_CONTROL_UNIT
-    other = SP_CONTROL_UNIT if mode == "dryrun" else SP_DRYRUN_UNIT
-    steps = [
-        planner.Step("Fetch linux-surface-power", "cmd", argv=["sh", "-c",
-            f"if [ -d {SP_SRC}/.git ]; then git -C {SP_SRC} pull --ff-only; "
-            f"else git clone --depth 1 {SP_REPO} {SP_SRC}; fi"]),
-        planner.Step("Create venv", "cmd", argv=["sh", "-c",
-            f"rm -rf {SP_VENV} && python3 -m venv --system-site-packages {SP_VENV}"]),
-        planner.Step("Install package", "cmd", argv=["sh", "-c",
-            f"{SP_VENV}/bin/pip install --quiet --no-build-isolation --no-deps --no-cache-dir {SP_SRC}"]),
-        # Install both unit files (repointed into the venv) so the dry-run <-> control toggle works;
-        # only the selected one is enabled below.
-        planner.Step("Install service units", "cmd", argv=["sh", "-c",
-            f"{_sp_unit_sed(SP_DRYRUN_UNIT)} && {_sp_unit_sed(SP_CONTROL_UNIT)}"]),
-        planner.Step("Install sleep hook", "cmd", argv=["sh", "-c",
-            f"install -m 0755 {SP_SRC}/packaging/system-sleep/surface-power {SP_HOOK}"]),
-        planner.Step("Load SSAM cdev module", "cmd", argv=["sh", "-c",
-            f"echo surface_aggregator_cdev > {SP_MODLOAD} && modprobe surface_aggregator_cdev || true"]),
-    ]
-    if debug:
-        steps.append(planner.Step("Enable debug logging", "cmd", argv=["sh", "-c",
-            f"mkdir -p {STATE_DIR} && touch {SP_DEBUG_FLAG}"]))
-    steps += [
-        planner.Step("Reload systemd", "cmd", argv=["systemctl", "daemon-reload"]),
-        planner.Step(f"Enable + start {unit}", "cmd", argv=["sh", "-c",
-            f"systemctl disable --now {other} 2>/dev/null || true; systemctl enable --now {unit}"]),
-    ]
-    return steps
-
 
 @dataclass
 class Action:
@@ -278,27 +180,7 @@ class Action:
 
 
 def build(settings: Settings) -> dict[str, Action]:
-    def apply_power_bundle(platform_id: str, set_platform: bool = True) -> dict:
-        """Apply the power-profile bundle that maps to a platform profile id.
-
-        Called when a platform profile is chosen (Performance page, auto-switch) so the
-        fan / turbo / power-limit / GPU / core settings travel with the platform profile.
-        """
-        key = power_profiles.PLATFORM_TO_PROFILE.get(platform_id)
-        if not key:
-            return {}
-        prof = power_profiles.get_manager().get(key)
-        if prof is None:
-            return {}
-        return power_profiles.apply_profile(prof, platform_fn=perf.set_profile if set_platform else None)
-
-    auto = settings.auto = automation.AutoProfile(settings)
-    # When automatic profile switching flips the platform profile, also apply the
-    # matching power-profile bundle (fan / turbo / limits / GPU / cores).
-    auto.on_switch = lambda pid: apply_power_bundle(pid, set_platform=False)
     kbd = settings.kbd = automation.KbdTimeout(settings)
-    power_mgr = power_profiles.get_manager()
-    settings.power = automation.PowerAuto(power_mgr)
 
     def persist(key, fn, on_system=None):
         """Apply a setting and remember it. The value "system" instead hands control back: the app stops
@@ -315,28 +197,6 @@ def build(settings: Settings) -> dict[str, Action]:
             fn(a)
             settings.set(key, a[key] if key in a else None)
         return run
-
-    _persist_profile = persist("profile", lambda a: perf.set_profile(a["profile"]))
-
-    def set_profile(a):
-        _persist_profile(a)          # a fixed choice, or "system", both end automatic switching
-        auto.disable()
-        if a.get("profile") not in (None, "system"):
-            # Wire the Performance page's platform-profile choice to the power-profile bundle
-            # so fan / turbo / power-limit / GPU / core settings travel with it.
-            apply_power_bundle(a["profile"], set_platform=False)
-
-    def set_power_assignment(a):
-        """Set which power profile applies on battery / on AC, and whether to auto-switch."""
-        battery, ac, auto_on = a.get("battery"), a.get("ac"), a.get("auto")
-        for v in (battery, ac):
-            if v is not None and v not in power_mgr.profiles:
-                raise ValueError(f"Unknown power profile: {v}")
-        power_mgr.set_assignment(battery, ac, auto_on)
-        if power_mgr.auto:
-            # Apply the active bundle right away so the change is visible immediately.
-            power_mgr.apply_active(platform_fn=perf.set_profile)
-        return power_mgr.state()
 
     def set_kbd_timeout(a):
         v = a["seconds"]
@@ -469,72 +329,9 @@ def build(settings: Settings) -> dict[str, Action]:
         return "Repository is set up. Check for updates again."
 
     # -- linux-surface-power (experimental power control) install / uninstall / logs
-    def install_surface_power(a, log):
-        mode = a.get("mode", "dryrun")
-        if mode not in ("dryrun", "control"):
-            raise ValueError("mode must be 'dryrun' or 'control'")
-        if mode == "control" and _sp_pin_required() and not pin.verify_pin(a.get("pin", "")):
-            raise PermissionError("Full control needs the developer PIN on this device. Dry-run does not.")
-        plan = planner.Plan(steps=_sp_install_steps(mode, bool(a.get("debug"))))
-        if not planner.run_plan(plan, log):
-            raise RuntimeError("linux-surface-power install did not complete")
-        return f"Installed linux-surface-power in {mode} mode."
-
-    def uninstall_surface_power(a, log):
-        steps = [
-            planner.Step("Stop services", "cmd", argv=["sh", "-c",
-                f"systemctl disable --now {SP_DRYRUN_UNIT} {SP_CONTROL_UNIT} || true"]),
-            planner.Step("Remove units, hook and module-load", "cmd", argv=["sh", "-c",
-                f"rm -f /etc/systemd/system/{SP_DRYRUN_UNIT} /etc/systemd/system/{SP_CONTROL_UNIT} "
-                f"{SP_HOOK} {SP_MODLOAD}"]),
-            planner.Step("Reload systemd", "cmd", argv=["systemctl", "daemon-reload"]),
-            planner.Step("Remove venv", "cmd", argv=["sh", "-c", f"rm -rf {SP_VENV}"]),
-        ]
-        if not planner.run_plan(planner.Plan(steps=steps), log):
-            raise RuntimeError("linux-surface-power uninstall did not complete")
-        return "Removed linux-surface-power."
-
-    def set_surface_power_mode(a, log):
-        """Switch the running daemon between dry-run (log only) and control (full control)."""
-        mode = a.get("mode")
-        if mode not in ("dryrun", "control"):
-            raise ValueError("mode must be 'dryrun' or 'control'")
-        st = surface_power_status()
-        if not st["installed"]:
-            raise RuntimeError("linux-surface-power is not installed")
-        if mode == "control" and _sp_pin_required() and not pin.verify_pin(a.get("pin", "")):
-            raise PermissionError("Full control needs the developer PIN on this device. Dry-run does not.")
-        dry = SP_DRYRUN_UNIT if mode == "dryrun" else SP_CONTROL_UNIT
-        other = SP_CONTROL_UNIT if mode == "dryrun" else SP_DRYRUN_UNIT
-        steps = [
-            planner.Step(f"Stop {other}", "cmd", argv=["sh", "-c", f"systemctl disable --now {other} || true"]),
-            planner.Step(f"Enable + start {dry}", "cmd", argv=["sh", "-c", f"systemctl enable --now {dry}"]),
-        ]
-        if not planner.run_plan(planner.Plan(steps=steps), log):
-            raise RuntimeError(f"could not switch to {mode} mode")
-        return f"Switched to {mode} mode."
-
-    def surface_power_logs(a, log):
-        debug = bool(a.get("debug"))
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        outdir = STATE_DIR
-        outdir.mkdir(parents=True, exist_ok=True)
-        txt = outdir / f"surface-power-logs-{stamp}.txt"
-        archive = outdir / f"surface-power-logs-{stamp}.tar.gz"
-        n = "5000" if debug else "500"
-        script = (f"{{ journalctl -u {SP_CONTROL_UNIT} -u {SP_DRYRUN_UNIT} -n {n} --no-pager; "
-                  f"echo '--- service status ---'; systemctl status {SP_CONTROL_UNIT} {SP_DRYRUN_UNIT} --no-pager; "
-                  f"echo '--- status.json ---'; cat /run/surface-power/status.json; "
-                  f"echo '--- version ---'; {SP_VENV}/bin/pip show linux-surface-power; "
-                  f"echo '--- source ---'; git -C {SP_SRC} describe --always --dirty; "
-                  f"}} > {txt} 2>&1; tar czf {archive} -C {outdir} surface-power-logs-{stamp}.txt")
-        planner._stream(["sh", "-c", script], log)
-        return str(archive)
-
     return {
         # reads
-        "get_state": Action(POLKIT_READ, lambda a: {**fast_state(), "overrides": settings.overrides(),
-                                                    "auto_profile_config": settings.data.get("auto_profile")}),
+        "get_state": Action(POLKIT_READ, lambda a: {**fast_state(), "overrides": settings.overrides()}),
         "get_slow_state": Action(POLKIT_READ, lambda a: slow_state()),
         "get_fixes": Action(POLKIT_READ, lambda a: [x for x in fixes.evaluate(_ctx())]),
         "get_software": Action(POLKIT_READ, lambda a: {
@@ -552,17 +349,11 @@ def build(settings: Settings) -> dict[str, Action]:
         # hardware controls
         "set_brightness": Action(POLKIT_CONTROL, lambda a: display.set_screen_percent(a["percent"])),
         "set_keyboard": Action(POLKIT_CONTROL, lambda a: display.set_keyboard_level(a["level"])),
-        "set_profile": Action(POLKIT_CONTROL, set_profile),
-        "set_auto_profile": Action(POLKIT_CONTROL, lambda a: auto.configure(a["battery"], a["ac"])),
-        # Power profiles: named bundles (fan / turbo / limits / GPU / cores) + battery/AC assignment.
-        "get_power_profiles": Action(POLKIT_READ, lambda a: power_mgr.state()),
-        "apply_power_profile": Action(POLKIT_CONTROL,
-                                      lambda a: power_profiles.apply_profile(power_mgr.get(a["key"]),
-                                                                              platform_fn=perf.set_profile)),
-        "update_power_profile": Action(POLKIT_CONTROL,
-                                       lambda a: (power_mgr.update(a["key"], a.get("changes", {})),
-                                                  power_mgr.state())[1]),
-        "set_power_assignment": Action(POLKIT_CONTROL, set_power_assignment),
+        # Direct hardware controls. Power limits / platform profiles / auto-switching are left to
+        # the OS and the power-control software (e.g. linux-surface-power), not SDX.
+        "set_fan_mode": Action(POLKIT_CONTROL, lambda a: fan.apply_fan_mode(a["mode"])),
+        "set_turbo": Action(POLKIT_CONTROL, lambda a: power_profiles.set_turbo(a["turbo"])),
+        "set_cores": Action(POLKIT_CONTROL, lambda a: power_profiles.set_cores(a["cores"])),
         "set_kbd_timeout": Action(POLKIT_CONTROL, set_kbd_timeout),
         "sleep_system": Action(POLKIT_CONTROL, sleep_system),
         "set_mem_sleep": Action(POLKIT_CONTROL, persist("mem_sleep", lambda a: sleep.set_mem_sleep(a["mem_sleep"]))),
@@ -583,11 +374,6 @@ def build(settings: Settings) -> dict[str, Action]:
         "install_nvidia": Action(POLKIT_ADMIN, install_nvidia, job=True),
         "install_community": Action(POLKIT_ADMIN, install_community, job=True),
         "remove_community": Action(POLKIT_ADMIN, remove_community, job=True),
-        "get_surface_power": Action(POLKIT_READ, lambda a: surface_power_status()),
-        "install_surface_power": Action(POLKIT_ADMIN, install_surface_power, job=True),
-        "uninstall_surface_power": Action(POLKIT_ADMIN, uninstall_surface_power, job=True),
-        "set_surface_power_mode": Action(POLKIT_ADMIN, set_surface_power_mode, job=True),
-        "surface_power_logs": Action(POLKIT_ADMIN, surface_power_logs, job=True),
         "check_updates": Action(POLKIT_READ, check_updates, job=True),
         "apply_updates": Action(POLKIT_ADMIN, do_updates, job=True),
         "diagnostics": Action(POLKIT_ADMIN, lambda a, log: diagnostics(log), job=True),

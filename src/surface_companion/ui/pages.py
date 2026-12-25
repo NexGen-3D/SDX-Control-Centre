@@ -263,10 +263,6 @@ class OverviewPage(Page):
         self.bright.committed.connect(lambda v: self.act("set_brightness", {"percent": v}))
         q.add(Row("Screen brightness", "", self.bright))
         q.add(separator())
-        self.profile_name = label("", "")
-        self.profile_btn = button("Change", on_click=lambda: self.win.goto("performance"))
-        self.profile_row = Row("Performance", "", self.profile_btn)
-        q.add(self.profile_row)
         self.body.addWidget(q)
 
         self.simple_temp = self.simple(Card("Temperature"))
@@ -562,18 +558,7 @@ class OverviewPage(Page):
         self.clocks.update_state(st.get("clocks") or {})
         self.simple_temp_text.setText(_simple_thermal_line(st["thermal"]))
         
-        # Update performance profile
-        perf = st["performance"]
-        if perf.get("available"):
-            cur = next((c["label"] for c in perf["choices"] if c["id"] == perf["current"]), perf["current"])
-            ov = (st.get("overrides") or {}).get("profile", False)
-            cfg = st.get("auto_profile_config")
-            names = {c["id"]: c["label"] for c in perf["choices"]}
-            self.profile_row.set_desc(
-                f"Automatic: {names.get(cfg['battery'], 'System')} on battery, {names.get(cfg['ac'], 'System')} plugged in"
-                if cfg and (st.get("overrides") or {}).get("auto_profile") else cur if ov else f"System ({cur})")
-        else:
-            self.profile_row.set_desc("Not available on this kernel")
+
         
         # Update banners
         while self.banners.count():
@@ -677,24 +662,9 @@ class DisplayPage(Page):
 
 class PerformancePage(Page):
     key, title = "performance", "Performance & Thermals"
-    subtitle = "Choose how hard the device works. This is the same setting as the Surface power slider on Windows."
+    subtitle = "Temperatures, fan and clock speeds. Power profiles and limits are managed by the OS / power-control software."
 
     def build(self):
-        self.profiles = ChoiceGroup()
-        self.profiles.chosen.connect(self._chosen)
-        self.unavailable = label("This kernel doesn't expose a performance profile. The linux-surface kernel does.",
-                                 "muted")
-        self.body.addWidget(self.profiles)
-        self.auto_card = Card("Automatic: one profile per power source")
-        self.auto_batt, self.auto_ac = QComboBox(), QComboBox()
-        for cb, key in ((self.auto_batt, "battery"), (self.auto_ac, "ac")):
-            cb.activated.connect(lambda _i: self._auto_changed())
-        self.auto_card.add(Row("On battery", "", self.auto_batt))
-        self.auto_card.add(Row("Plugged in", "", self.auto_ac))
-        self.auto_card.add(label("“System” leaves the profile alone for that power source.", "muted"))
-        self.auto_card.hide()
-        self.body.addWidget(self.auto_card)
-        self.body.addWidget(self.unavailable)
         self.simple_temp = self.simple(Card("Temperature"))
         self.simple_temp_text = label("")
         self.simple_temp.add(self.simple_temp_text)
@@ -713,49 +683,8 @@ class PerformancePage(Page):
         self.thermald.add(button("See thermal fixes", on_click=lambda: self.win.goto("fixes")))
         self.body.addWidget(self.thermald)
 
-    def _chosen(self, cid: str):
-        if cid == "auto":
-            ids = [c["id"] for c in (self._perf or {}).get("choices", [])]
-            batt = "low-power" if "low-power" in ids else "balanced" if "balanced" in ids else "system"
-            ac = "balanced" if "balanced" in ids else "system"
-            self.act("set_auto_profile", {"battery": batt, "ac": ac})
-        else:
-            self.act("set_profile", {"profile": cid})
-
-    def _auto_changed(self):
-        self.act("set_auto_profile", {"battery": self.auto_batt.currentData(), "ac": self.auto_ac.currentData()})
-
     def update_state(self, st):
-        self._perf = st["performance"]
-        perf, th = st["performance"], st["thermal"]
-        ok = perf.get("available")
-        self.profiles.setVisible(bool(ok))
-        self.unavailable.setVisible(not ok)
-        if ok:
-            ovs = st.get("overrides") or {}
-            ov, auto = ovs.get("profile", False), ovs.get("auto_profile", False)
-            cur_label = next((c["label"] for c in perf["choices"] if c["id"] == perf["current"]), perf["current"])
-            self.profiles.set_choices([{"id": "system", "label": "System",
-                                        "hint": "Let your system decide (desktop power settings, firmware)."},
-                                       {"id": "auto", "label": "Automatic",
-                                        "hint": "A different profile on battery and when plugged in."}]
-                                      + perf["choices"])
-            self.profiles.set_hint("system", f"Let your system decide (desktop power settings, firmware). "
-                                              f"Right now: {cur_label}.")
-            self.profiles.set_current("auto" if auto else perf["current"] if ov else "system")
-            cfg = st.get("auto_profile_config")
-            self.auto_card.setVisible(bool(auto and cfg))
-            if auto and cfg:
-                opts = [("system", "System")] + [(c["id"], c["label"]) for c in perf["choices"]]
-                for cb, key in ((self.auto_batt, "battery"), (self.auto_ac, "ac")):
-                    if [cb.itemData(i) for i in range(cb.count())] != [o[0] for o in opts]:
-                        cb.clear()
-                        for oid, text in opts:
-                            cb.addItem(text, oid)
-                    if not cb.view().isVisible():
-                        cb.blockSignals(True)
-                        cb.setCurrentIndex(max(0, cb.findData(cfg[key])))
-                        cb.blockSignals(False)
+        th = st["thermal"]
         self.therm.update_state(th)
         self.clocks.update_state(st.get("clocks") or {})
         self.simple_temp_text.setText(_simple_thermal_line(th))
@@ -777,426 +706,83 @@ SLEEP_NAMES = {"s2idle": "Modern standby (recommended)", "deep": "Deep sleep (S3
 _FAN_MODES = [("auto", "Auto (EC controls)"), ("off", "Off (fan stopped)"), ("normal", "Normal"),
               ("quiet", "Quiet"), ("balanced", "Balanced"), ("performance", "Performance")]
 _TURBO = [(None, "Leave alone"), (True, "On"), (False, "Off")]
-_GOVS = [(None, "Leave alone"), ("powersave", "powersave"), ("schedutil", "schedutil"), ("performance", "performance")]
 _CORES = [("all", "All cores"), ("p", "P-cores only"), ("e", "E-cores only"), ("custom", "Custom…")]
 
 
-class _ProfileCard(Card):
-    """One editable power-profile bundle."""
+class ControlsPage(Page):
+    key, title = "power", "Hardware controls"
+    subtitle = ("Direct hardware controls: fan mode, turbo and CPU cores. Power limits, platform "
+                "profiles and automatic switching are left to the OS and your power-control software.")
 
-    def __init__(self, page, key, profile):
-        super().__init__(profile.get("label", key), "")
-        self.page, self.key = page, key
-        self.w = {}
-        self._loading = False
-        self._title = self.lay.itemAt(0).widget() if self.lay.count() else None
-        self.summary = label("", "muted")
-        self.add(self.summary)
-
-        fan = QComboBox()
+    def build(self):
+        fan_card = Card("Fan", "How the fan is driven. Auto lets the embedded controller decide.")
+        self.fan = QComboBox()
         for val, txt in _FAN_MODES:
-            fan.addItem(txt, val)
-        fan.activated.connect(lambda i, k=key: page.commit(k, "fan_mode", fan.itemData(i)))
-        self.add(Row("Fan", "How the fan is driven for this profile.", fan))
-        self.w["fan_mode"] = fan
+            self.fan.addItem(txt, val)
+        self.fan.activated.connect(lambda i: self.act("set_fan_mode", {"mode": self.fan.itemData(i)}))
+        fan_card.add(Row("Fan mode", "", self.fan))
+        self.body.addWidget(fan_card)
 
-        turbo = QComboBox()
+        turbo_card = Card("Turbo", "intel_pstate turbo on/off, or leave the system default.")
+        self.turbo = QComboBox()
         for val, txt in _TURBO:
-            turbo.addItem(txt, val)
-        turbo.activated.connect(lambda i, k=key: page.commit(k, "turbo", turbo.itemData(i)))
-        self.add(Row("Turbo boost", "intel_pstate turbo on/off, or leave the system default.", turbo))
-        self.w["turbo"] = turbo
+            self.turbo.addItem(txt, val)
+        self.turbo.activated.connect(lambda i: self.act("set_turbo", {"turbo": self.turbo.itemData(i)}))
+        turbo_card.add(Row("Turbo boost", "", self.turbo))
+        self.body.addWidget(turbo_card)
 
-        pl1 = QSpinBox(); pl1.setRange(0, 60); pl1.setSuffix(" W"); pl1.setSpecialValueText("leave alone")
-        pl1.valueChanged.connect(lambda v, k=key: page.queue(k, "pl1_w", v or None))
-        self.add(Row("Power limit PL1", "Long (sustained) power limit in watts. 0 = leave alone.", pl1))
-        self.w["pl1_w"] = pl1
-
-        pl2 = QSpinBox(); pl2.setRange(0, 60); pl2.setSuffix(" W"); pl2.setSpecialValueText("leave alone")
-        pl2.valueChanged.connect(lambda v, k=key: page.queue(k, "pl2_w", v or None))
-        self.add(Row("Power limit PL2", "Short (burst) power limit in watts. 0 = leave alone.", pl2))
-        self.w["pl2_w"] = pl2
-
-        gpu = QSpinBox(); gpu.setRange(0, 1600); gpu.setSingleStep(50); gpu.setSuffix(" MHz")
-        gpu.setSpecialValueText("unlimited")
-        gpu.valueChanged.connect(lambda v, k=key: page.queue(k, "gpu_max_mhz", v or None))
-        self.add(Row("GPU max clock", "Cap the iGPU (i915 RPS) to cut GPU drain on battery. 0 = unlimited.", gpu))
-        self.w["gpu_max_mhz"] = gpu
-
-        gov = QComboBox()
-        for val, txt in _GOVS:
-            gov.addItem(txt, val)
-        gov.activated.connect(lambda i, k=key: page.commit(k, "governor", gov.itemData(i)))
-        self.add(Row("CPU governor", "Scaling governor, or leave the system default.", gov))
-        self.w["governor"] = gov
-
-        cores = QComboBox()
+        cores_card = Card("CPU cores", "Which logical CPUs stay online. Offlining cores saves power at a cost in performance.")
+        self.cores = QComboBox()
         for val, txt in _CORES:
-            cores.addItem(txt, val)
-        cores.activated.connect(lambda i, k=key: self._cores_chosen(cores.itemData(i)))
-        self.add(Row("CPU cores", "Which logical cores stay online in this profile.", cores))
-        self.w["cores"] = cores
-
+            self.cores.addItem(txt, val)
+        self.cores.activated.connect(lambda i: self._cores_chosen())
+        cores_card.add(Row("Cores", "", self.cores))
         self.core_grid = QGridLayout()
         self.core_grid.setSpacing(6)
         self.core_holder = QWidget()
         self.core_holder.setLayout(self.core_grid)
         self.core_holder.setVisible(False)
-        self.add(self.core_holder)
-        self._core_boxes = {}
+        cores_card.add(self.core_holder)
+        self.core_status = label("", "muted")
+        cores_card.add(self.core_status)
+        self.body.addWidget(cores_card)
 
-        self.apply_btn = button("Apply now", "primary", on_click=lambda k=key: page._apply_card(k))
-        self.apply_btn.setEnabled(False)   # grey until this profile has pending changes to apply
-        row = QHBoxLayout(); row.addWidget(self.apply_btn); row.addStretch(1)
-        self.add_layout(row)
-
-    def _cores_chosen(self, val):
+    def _cores_chosen(self):
+        val = self.cores.itemData(self.cores.currentIndex())
         if val == "custom":
-            self._build_core_grid()
             self.core_holder.setVisible(True)
-            self.page.queue(self.key, "cores", self._cores_string())
+            self._apply_cores(self._cores_string())
         else:
             self.core_holder.setVisible(False)
-            self.page.commit(self.key, "cores", val)
+            self._apply_cores(val)
 
-    def _build_core_grid(self):
-        online = (self.page.state or {}).get("topology", {}).get("online", [])
+    def _build_core_grid(self, cpus):
         while self.core_grid.count():
-            it = self.core_grid.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            item = self.core_grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
         self._core_boxes = {}
-        for i, cpu in enumerate(online):
+        for cpu in cpus:
             cb = QCheckBox(str(cpu))
             cb.setChecked(True)
-            cb.toggled.connect(lambda _c, k=self.key: self.page.queue(k, "cores", self._cores_string()))
-            self.core_grid.addWidget(cb, i // 6, i % 6)
+            cb.toggled.connect(lambda _c: self._apply_cores(self._cores_string()))
+            self.core_grid.addWidget(cb, cpu // 6, cpu % 6)
             self._core_boxes[cpu] = cb
 
     def _cores_string(self):
         on = [str(c) for c, cb in self._core_boxes.items() if cb.isChecked()]
         return ",".join(on) if on else "all"
 
-    def render(self, prof, topology):
-        self._loading = True
-        try:
-            if self._title is not None:
-                self._title.setText(prof.get("label", self.key))
-            self.summary.setText(self._summary(prof))
-            w = self.w
-            w["fan_mode"].setCurrentIndex(max(0, [v for v, _ in _FAN_MODES].index(prof.get("fan_mode", "auto"))))
-            w["turbo"].setCurrentIndex(max(0, [v for v, _ in _TURBO].index(prof.get("turbo"))))
-            w["pl1_w"].setValue(int(prof.get("pl1_w") or 0))
-            w["pl2_w"].setValue(int(prof.get("pl2_w") or 0))
-            w["gpu_max_mhz"].setValue(int(prof.get("gpu_max_mhz") or 0))
-            w["governor"].setCurrentIndex(max(0, [v for v, _ in _GOVS].index(prof.get("governor"))))
-            cores = prof.get("cores") or "all"
-            if cores in ("all", "p", "e"):
-                w["cores"].setCurrentIndex([v for v, _ in _CORES].index(cores))
-                self.core_holder.setVisible(False)
-            else:
-                w["cores"].setCurrentIndex([v for v, _ in _CORES].index("custom"))
-                self._build_core_grid()
-                self.core_holder.setVisible(True)
-                on = set(str(x) for x in str(cores).split(","))
-                for cpu, cb in self._core_boxes.items():
-                    cb.blockSignals(True)
-                    cb.setChecked(str(cpu) in on)
-                    cb.blockSignals(False)
-        finally:
-            self._loading = False
-
-    def _summary(self, p):
-        bits = [f"fan {p.get('fan_mode', 'auto')}"]
-        t = p.get("turbo")
-        bits.append(f"turbo {'on' if t else 'off' if t is False else 'auto'}")
-        if p.get("pl1_w"):
-            bits.append(f"PL1 {p['pl1_w']:g}W")
-        if p.get("pl2_w"):
-            bits.append(f"PL2 {p['pl2_w']:g}W")
-        if p.get("gpu_max_mhz"):
-            bits.append(f"GPU <= {p['gpu_max_mhz']}MHz")
-        if p.get("governor"):
-            bits.append(p["governor"])
-        bits.append(f"cores {p.get('cores') or 'all'}")
-        return "  ·  ".join(bits)
-
-
-class PowerProfilesPage(Page):
-    key, title = "power", "Power Profiles"
-    subtitle = ("Bundle fan, CPU, GPU and power limits into named profiles, then choose which one runs on "
-                "battery and which runs on power.")
-
-    def build(self):
-        self.state = None
-        self._loading = False
-        self._pending = {}
-        self._dirty = set()      # profile keys with edits not yet applied to hardware
-        self._busy = set()       # profile keys (or "active") with an apply job in flight
-        self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.setInterval(500)
-        self._timer.timeout.connect(self._flush)
-
-        self.status = label("", "muted")
-        self.body.addWidget(self.status)
-
-        card = Card("Power source")
-        self.auto = Toggle()
-        self.auto.toggled.connect(self._auto_toggled)
-        card.add(Row("Switch automatically", "Apply the assigned profile when the power source changes.", self.auto))
-        self.batt = QComboBox(); self.batt.activated.connect(self._assign_changed)
-        self.ac = QComboBox(); self.ac.activated.connect(self._assign_changed)
-        card.add(Row("On battery", "", self.batt))
-        card.add(Row("Plugged in", "", self.ac))
-        row = QHBoxLayout()
-        self.apply_active_btn = button("Apply active profile now", "primary", on_click=self._apply_active)
-        self.apply_active_btn.setEnabled(False)
-        row.addWidget(self.apply_active_btn)
-        row.addStretch(1)
-        card.add_layout(row)
-        self.body.addWidget(card)
-
-        self.cards = {}
-        for key in ("battery_saver", "recommended", "better_performance", "best_performance"):
-            card = _ProfileCard(self, key, {})
-            self.cards[key] = card
-            self.body.addWidget(card)
-
-        # Experimental power control: install / uninstall / mode toggle / logs for surface-powerd.
-        sp = Card("Experimental power control (surface-powerd)",
-                  "Install or remove the linux-surface-power daemon (experimental SMF power control).")
-        # Status section at the top: install correctness + daemon state, then live core info.
-        self.sp_banner = Banner("", tone="muted")
-        sp.add(self.sp_banner)
-        self.sp_cores = label("", "muted")
-        sp.add(self.sp_cores)
-        self.sp_mode = Toggle()
-        self.sp_mode.toggled.connect(self._sp_mode_toggled)
-        sp.add(Row("Full control",
-                   "Off = log only (dry-run, next to thermald). On = takes over power control and writes limits "
-                   "directly; needs the developer PIN on devices other than Surface Book 3.",
-                   self.sp_mode))
-        self.sp_debug = QCheckBox("Collect debug logs (verbose journal for bug reports)")
-        sp.add(self.sp_debug)
-        row2 = QHBoxLayout()
-        row2.addWidget(button("Install", "primary", self._sp_install))
-        row2.addWidget(button("Uninstall", on_click=self._sp_uninstall))
-        row2.addWidget(button("Collect debug logs", on_click=self._sp_logs))
-        row2.addStretch(1)
-        sp.add_layout(row2)
-        self.body.addWidget(sp)
-
-    def on_show(self):
-        self.reload()
-        self._sp_refresh()
-
-    def _sp_refresh(self):
-        self.act("get_surface_power", ok=self._sp_got)
-
-    def _sp_got(self, st):
-        self._sp_state = st
-        mode = st.get("mode")
-        self.sp_mode.set_silently(mode == "control")
-        self._update_sp_status()
-
-    def _update_sp_status(self):
-        """Status section at the top of the power-control card: install correctness, daemon state, active cores."""
-        st = getattr(self, "_sp_state", {}) or {}
-        topo = (self.state or {}).get("topology", {}) or {}
-        online, p, e = topo.get("online") or [], topo.get("p") or [], topo.get("e") or []
-        if online:
-            self.sp_cores.setText(f"Active CPU cores: {len(online)} online "
-                                  f"({len(p)} P-core threads · {len(e)} E-cores)")
-        else:
-            self.sp_cores.setText("")
-        ver = st.get("version") or "?"
-        dbg = " · debug logging on" if st.get("debug") else ""
-        if not st.get("installed"):
-            self.sp_banner.set_text("surface-powerd is not installed.")
-            self.sp_banner.tone = "muted"
-        elif st.get("mode") == "control":
-            self.sp_banner.set_text(f"Installed — running in FULL CONTROL mode (v{ver}){dbg}. "
-                                    "Writes power limits and fan speeds directly to hardware.")
-            self.sp_banner.tone = "warn"
-        elif st.get("mode") == "dry-run":
-            self.sp_banner.set_text(f"Installed — running in dry-run (log only) mode (v{ver}){dbg}. "
-                                    "Nothing is written; safe alongside thermald.")
-            self.sp_banner.tone = "good"
-        else:
-            self.sp_banner.set_text(f"Installed but not running (v{ver}){dbg}.")
-            self.sp_banner.tone = "warn"
-        self.sp_banner.restyle()
-
-    def _sp_mode_toggled(self, on):
-        st = getattr(self, "_sp_state", {}) or {}
-        if not st.get("installed"):
-            return                      # not installed: the toggle only sets the install mode
-        mode = "control" if on else "dryrun"
-        pin_entered = None
-        if on:
-            ok = confirm_risk(self, "Full control mode",
-                              "Full control makes surface-powerd take over power control and conflict with "
-                              "thermald. It writes power limits and fan control directly.",
-                              ["Experimental; may conflict with thermald.",
-                               "Upstream has only validated control mode on the Surface Book 3."],
-                              "Switch to full control")
-            if not ok:
-                self.sp_mode.set_silently(False)
-                return
-            if st.get("pin_required", True):
-                pin_entered = prompt_pin(self)
-                if pin_entered is None:
-                    self.sp_mode.set_silently(False)
-                    return
-        self.win.run_job("Switching power mode", "set_surface_power_mode", {"mode": mode, "pin": pin_entered},
-                         lambda ok, m: self._sp_refresh())
-
-    def _sp_install(self):
-        mode = "control" if self.sp_mode.isChecked() else "dryrun"
-        debug = self.sp_debug.isChecked()
-        st = getattr(self, "_sp_state", {}) or {}
-        pin_entered = None
-        if mode == "control":
-            ok = confirm_risk(self, "Full control mode",
-                              "Full control makes surface-powerd take over power control and conflict with "
-                              "thermald. It writes power limits and fan control directly.",
-                              ["Experimental; may conflict with thermald.",
-                               "Upstream has only validated control mode on the Surface Book 3."],
-                              "Install in control mode")
-            if not ok:
-                return
-            if st.get("pin_required", True):
-                pin_entered = prompt_pin(self)
-                if pin_entered is None:
-                    return
-        else:
-            ok = confirm(self, "Install linux-surface-power",
-                         "Installs the dry-run (log only) daemon; safe, runs next to thermald.", "", "Install")
-            if not ok:
-                return
-        self.win.run_job("Installing linux-surface-power", "install_surface_power",
-                         {"mode": mode, "debug": debug, "pin": pin_entered}, lambda ok, m: self._sp_refresh())
-
-    def _sp_uninstall(self):
-        if confirm(self, "Uninstall linux-surface-power",
-                   "Stops and removes the daemon, its units and the venv.", "", "Uninstall"):
-            self.win.run_job("Uninstalling linux-surface-power", "uninstall_surface_power", {},
-                             lambda ok, m: self._sp_refresh())
-
-    def _sp_logs(self):
-        self.win.run_job("Collecting logs", "surface_power_logs", {"debug": self.sp_debug.isChecked()},
-                         lambda ok, m: self.win.toast(f"Logs saved to {m}" if ok else str(m)))
-
-    def reload(self):
-        self.act("get_power_profiles", ok=self._got)
-
-    def _got(self, st):
-        self.state = st
-        profs = st.get("profiles", {})
-        order = st.get("order") or list(profs)
-        self._loading = True
-        try:
-            for key, card in self.cards.items():
-                if key in profs:
-                    card.render(profs[key], st.get("topology", {}))
-            for cb, key in ((self.batt, "battery"), (self.ac, "ac")):
-                cur = st.get(key)
-                if [cb.itemData(i) for i in range(cb.count())] != order:
-                    cb.clear()
-                    for k in order:
-                        cb.addItem(profs.get(k, {}).get("label", k), k)
-                if not cb.view().isVisible():
-                    cb.blockSignals(True)
-                    cb.setCurrentIndex(max(0, cb.findData(cur)))
-                    cb.blockSignals(False)
-            self.auto.set_silently(bool(st.get("auto")))
-            active = st.get("active")
-            src = "battery" if st.get("on_battery") else "AC"
-            self.status.setText(f"Now on {src}; active profile: {profs.get(active, {}).get('label', active or '-')}.")
-        finally:
-            self._loading = False
-        self._refresh_apply_buttons()
-        self._update_sp_status()
-
-    def queue(self, key, field, value):
-        if self._loading:
-            return
-        self._pending.setdefault(key, {})[field] = value
-        self._dirty.add(key)
-        self._refresh_apply_buttons()
-        self._timer.start()
-
-    def commit(self, key, field, value):
-        if self._loading:
-            return
-        self._pending.setdefault(key, {})[field] = value
-        self._dirty.add(key)
-        self._refresh_apply_buttons()
-        self._flush()
-
-    def _flush(self):
-        pending, self._pending = self._pending, {}
-        for key, changes in pending.items():
-            if changes:
-                self.act("update_power_profile", {"key": key, "changes": changes})
-
-    def _refresh_apply_buttons(self):
-        """Apply buttons stay grey until there is something to apply, and grey again while a job runs."""
-        active = (self.state or {}).get("active")
-        for key, card in self.cards.items():
-            card.apply_btn.setEnabled(key in self._dirty and key not in self._busy)
-        if hasattr(self, "apply_active_btn"):
-            self.apply_active_btn.setEnabled(active in self._dirty and "active" not in self._busy)
-
-    def _apply_card(self, key):
-        """Apply one profile card; grey its button while the job runs, then back to grey (applied)."""
-        self._busy.add(key)
-        self._refresh_apply_buttons()
-
-        def done(res):
-            self._busy.discard(key)
-            self._dirty.discard(key)
-            self._refresh_apply_buttons()
-            self.win.refresh()
-
-        def fail(msg):
-            self._busy.discard(key)
-            self._refresh_apply_buttons()
-            self.win.toast(msg)
-
-        self.b.call("apply_power_profile", {"key": key}, ok=done, err=fail)
-
-    def _assign_changed(self):
-        self.act("set_power_assignment", {"battery": self.batt.currentData(), "ac": self.ac.currentData()})
-
-    def _auto_toggled(self, on):
-        self.act("set_power_assignment", {"auto": bool(on)})
-
-    def apply_profile(self, key):
-        self._apply_card(key)
-
-    def _apply_active(self):
-        key = (self.state or {}).get("active")
-        if not key:
-            return
-        self._busy.add("active")
-        self._refresh_apply_buttons()
-
-        def done(res):
-            self._busy.discard("active")
-            self._dirty.discard(key)
-            self._refresh_apply_buttons()
-            self.win.refresh()
-
-        def fail(msg):
-            self._busy.discard("active")
-            self._refresh_apply_buttons()
-            self.win.toast(msg)
-
-        self.b.call("apply_power_profile", {"key": key}, ok=done, err=fail)
+    def _apply_cores(self, spec):
+        self.act("set_cores", {"cores": spec})
 
     def update_state(self, st):
-        pass
-
+        online = (st.get("topology") or {}).get("online") or []
+        if online:
+            self.core_status.setText(f"{len(online)} logical CPUs online")
+            if not getattr(self, "_grid_built", False):
+                self._build_core_grid(online)
+                self._grid_built = True
 
 # ------------------------------------------------------------------------------------------ power & sleep
 

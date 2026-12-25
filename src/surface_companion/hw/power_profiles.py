@@ -226,6 +226,21 @@ def _set_turbo(turbo: Optional[bool], log_: list) -> None:
         log.debug("turbo write failed: %s", e)
 
 
+def set_turbo(turbo: Optional[bool]) -> dict:
+    """Direct turbo control (standalone hardware control, not part of a power bundle)."""
+    log_: list = []
+    _set_turbo(turbo, log_)
+    return {"applied": log_}
+
+
+def set_cores(spec: Optional[str]) -> dict:
+    """Direct CPU-core onlining control (standalone hardware control, not part of a power bundle)."""
+    keep = _resolve_cores(spec)
+    if keep is None:
+        return {"applied": [], "skipped": ["cores: left alone"]}
+    return set_online_cores(keep)
+
+
 def _set_governor(governor: Optional[str], log_: list) -> None:
     if governor is None:
         return

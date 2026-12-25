@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.7
+
+- **Removed the power-profile / power-control feature set.** SDX no longer manages power profiles, RAPL
+  power limits (PL1/PL2), platform-profile selection, automatic per-power-source switching, or the
+  linux-surface-power (surface-powerd) installer — power limits and profiles are left to the OS and
+  dedicated power-control software. The Power Profiles page and its bundles are gone.
+- **Added direct hardware controls** (new "Hardware controls" page): fan mode, turbo (intel_pstate) and
+  CPU-core onlining, applied immediately. The Performance page keeps temperatures / fan / clocks; the tray
+  no longer offers platform-profile quick switches.
+
 ## 1.0.6
 
 - **Fixed:** switching the surface-powerd mode ("Switching power mode") failed with
