@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.8
+
+- Show the app version (bottom-left of the sidebar) so it's always clear which build is running.
+
 ## 1.0.7
 
 - **Removed the power-profile / power-control feature set.** SDX no longer manages power profiles, RAPL

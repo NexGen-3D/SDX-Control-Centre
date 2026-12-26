@@ -8,6 +8,7 @@ from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (QMenu as _QMenu, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton,
                              QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
+from .. import __version__
 from . import icons, prefs, theme
 from .backend import Backend
 import subprocess
@@ -129,7 +130,10 @@ class MainWindow(QMainWindow):
         # Bazzite donate button
         bazzite_btn = button("Support Bazzite", "link", lambda: self.open_url("https://ko-fi.com/universalblue"))
         sl.addWidget(bazzite_btn)
-        
+
+        sl.addSpacing(12)
+        sl.addWidget(label(f"v{__version__}", "muted"))
+
         outer.addWidget(self.sidebar)
 
         right = QVBoxLayout()
